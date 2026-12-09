@@ -24,6 +24,15 @@ from pathlib import Path
 
 GAMES_FILE = Path(__file__).with_name("games.json")
 
+# The org's GitLab, where the games' releases are (see versions) and where players sign in.
+GITLAB_URL = "https://gitlab.yellowmakes.games"
+# The generic package that CI uploads release files to (ci/gitlab_release.py in each repo).
+PACKAGE = "builds"
+
+
+def _api():
+    return GITLAB_URL + "/api/v4/"
+
 
 class LauncherError(Exception):
     pass
@@ -34,7 +43,7 @@ class NoSource(LauncherError):
 
 
 class NeedsSignIn(LauncherError):
-    """GitHub hides the game's repo from people who are not signed in (or no longer are)."""
+    """GitLab hides the game's project from people who are not signed in (or no longer are)."""
 
 
 def home():
@@ -66,28 +75,26 @@ def _open(url, data=None, accept=None):
     if not url.lower().startswith(("https://", "http://")):
         raise LauncherError(f"Refusing non-http URL: {url}")
     req = urllib.request.Request(url, data=data, headers={"User-Agent": "ymg-launcher"})
-    api = url.startswith("https://api.github.com/")
+    api = url.startswith(_api())
     if accept:
         req.add_header("Accept", accept)
-    elif api and "/releases/assets/" in url:
-        req.add_header("Accept", "application/octet-stream")  # the file, not its description
-    token = github_token() if api else None
+    token = gitlab_token() if api else None
     if token:
-        # Unredirected: GitHub sends downloads on to a storage server that
-        # refuses requests carrying a second kind of authorization.
+        # Unredirected: a download can be sent on to a storage server, which must
+        # never see the token.
         req.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
         return urllib.request.urlopen(req, timeout=20, context=_ssl_context())
     except urllib.error.HTTPError as e:
         if api and e.code == 401 and token:
             sign_out()
-            raise NeedsSignIn("The GitHub sign-in has expired; sign in again") from e
-        if api and e.code == 404:  # also GitHub's answer for a private repo you cannot see
+            raise NeedsSignIn("The GitLab sign-in has expired; sign in again") from e
+        if api and e.code in (401, 403, 404):  # 404: also GitLab's answer for a private project
             if token:
-                raise LauncherError("GitHub found nothing your account can see there; ask for access") from e
-            raise NeedsSignIn("Sign in with GitHub to see this game") from e
-        if e.code in (403, 429):
-            raise LauncherError("GitHub is limiting requests from this network; try again in a while") from e
+                raise LauncherError("GitLab found nothing your account can see there; ask for access") from e
+            raise NeedsSignIn("Sign in with GitLab to see this game") from e
+        if e.code == 429:
+            raise LauncherError("The server is limiting requests from this network; try again in a while") from e
         raise LauncherError(f"The server answered with error {e.code} for {url}") from e
     except urllib.error.URLError as e:
         reason = e.reason
@@ -108,7 +115,7 @@ def _ssl_context():
     """Windows' certificates plus certifi's, when the build includes it.
 
     Python only sees the root certificates Windows has already cached, so on
-    some PCs GitHub fails to verify with the system store alone.
+    some PCs a site fails to verify with the system store alone.
     """
     ctx = ssl.create_default_context()
     try:
@@ -140,17 +147,17 @@ def versions(game):
       {"type": "manifest", "url": U}
           U returns JSON {"version": "v1.2.3", "url": "<zip or exe>"}; only
           that one version is offered.
-      {"type": "github_release", "repo": "owner/name", "asset": "File.zip"}
-          The GitHub Releases of the repo that have that file attached; the
-          version is the release's tag. "{version}" in the file name stands
-          for that tag, e.g. "Game-{version}.zip". A private repo needs the
-          user signed in with GitHub (see start_sign_in).
-          With "manifest": "manifest-windows.json" as well, a release that has
+      {"type": "gitlab_release", "project": "group/name", "asset": "File.zip"}
+          The GitLab releases of that project (on GITLAB_URL) that link that
+          file; the version is the release's tag. "{version}" in the file name
+          stands for that tag, e.g. "Game-{version}.zip". A private project
+          needs the user signed in with GitLab (see start_sign_in).
+          With "manifest": "manifest-windows.json" as well, a release that links
           that file is installed from it instead (see install_manifest): only
           the files that changed are downloaded.
-          With "prerelease": true, only the repo's prereleases are offered (a
-          playtest channel, e.g. Jumpy Shooty's pt-v tags) and its normal
-          releases are skipped; without it, the other way round.
+          Only tags of the form <prefix>MAJOR.MINOR.PATCH count; "tag_prefix"
+          is "v" unless set, e.g. "pt-v" for Jumpy Shooty's playtest channel,
+          so each channel of one project is an entry of its own.
     To support another kind of host, add a branch here.
     """
     src = game.get("source")
@@ -161,47 +168,37 @@ def versions(game):
         with _open(src["url"]) as r:
             data = json.load(r)
         return [(data["version"], data["url"])]
-    if kind == "github_release":
-        # Releases without the file are skipped: a release exists for a few
-        # minutes before its build is attached, and that is not an error.
-        with _open(f"https://api.github.com/repos/{src['repo']}/releases?per_page=100") as r:
+    if kind == "gitlab_release":
+        # Releases without the file are skipped: a release can exist for a few
+        # minutes before its build is linked, and that is not an error.
+        with _open(f"{_api()}projects/{_project_id(src)}/releases?per_page=100") as r:
             releases = json.load(r)
-        # Signed in, files come through the API, which (unlike the browser
-        # link) also works for private repos.
-        link = "url" if github_token() else "browser_download_url"
+        tag = re.compile(re.escape(src.get("tag_prefix", "v")) + r"\d+\.\d+\.\d+")
         found = []
-        prerelease = bool(src.get("prerelease"))
         for rel in releases:
-            if rel["draft"] or bool(rel["prerelease"]) != prerelease:
+            if not tag.fullmatch(rel["tag_name"]) or rel.get("upcoming_release"):
                 continue
-            files = {a["name"]: a[link] for a in rel["assets"]}
-            _release_files[(src["repo"], rel["tag_name"])] = files
+            files = {link["name"]: link["url"] for link in rel.get("assets", {}).get("links", [])}
             wanted = src["asset"].replace("{version}", rel["tag_name"])
             if src.get("manifest") in files:
                 found.append((rel["tag_name"], files[src["manifest"]]))
             elif wanted in files:
                 found.append((rel["tag_name"], files[wanted]))
         if not found:
-            raise LauncherError(f"No release of {src['repo']} has a file named {src['asset']} yet")
+            raise LauncherError(f"No release of {src['project']} has a file named {src['asset']} yet")
+        found.sort(key=lambda f: _key(f[0]) or (), reverse=True)
         return found
     raise LauncherError(f"Unknown source type: {kind}")
 
 
-# (repo, tag) -> {file name: download URL}, from the last versions() call: where a
-# manifest's files are, without asking GitHub again for each one.
-_release_files = {}
+def _project_id(src):
+    return urllib.parse.quote(src["project"], safe="")
 
 
-def _release_file_url(repo, tag, name):
-    files = _release_files.get((repo, tag))
-    if files is None or name not in files:
-        with _open(f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}") as r:
-            rel = json.load(r)
-        link = "url" if github_token() else "browser_download_url"
-        files = _release_files[(repo, tag)] = {a["name"]: a[link] for a in rel["assets"]}
-    if name not in files:
-        raise LauncherError(f"Release {tag} of {repo} is missing {name}")
-    return files[name]
+def _release_file_url(src, tag, name):
+    """Where CI put release `tag`'s file `name`: the project's package registry."""
+    q = lambda part: urllib.parse.quote(part, safe="")
+    return f"{_api()}projects/{_project_id(src)}/packages/generic/{PACKAGE}/{q(tag)}/{q(name)}"
 
 
 def latest(game):
@@ -337,8 +334,8 @@ def _link_or_copy(source, target):
 
 def _manifest_file_url(game, e):
     src = game.get("source") or {}
-    if src.get("type") == "github_release" and e.get("release") and e.get("asset"):
-        return _release_file_url(src["repo"], e["release"], e["asset"])
+    if src.get("type") == "gitlab_release" and e.get("release") and e.get("asset"):
+        return _release_file_url(src, e["release"], e["asset"])
     if e.get("url"):
         return e["url"]
     raise LauncherError(f"The release's file list does not say where {e['path']} is")
@@ -459,44 +456,61 @@ def open_game_window(url):
     return True
 
 
-# --- Signing in with GitHub, to see games in private repos ---
+# --- Signing in with GitLab, to see games in private projects ---
 #
-# GitHub's device flow: the launcher gets a short code, the user enters it at
-# github.com/login/device, and the launcher receives a token. The token is
-# for the "YMG Launcher" GitHub App, which can only read the repos it is
-# installed on, and of those only the ones the user can see anyway.
+# GitLab's device flow: the launcher gets a short code, the user enters it at
+# GITLAB_URL/oauth/device, and the launcher receives a token. The token is for the
+# "YMG Launcher" application on our GitLab (scope read_api: it can read, never
+# change), so it sees only the projects the user can see anyway.
 
-GITHUB_CLIENT_ID = "Iv23liADSm9hKIB95XKY"  # identifies the app; not a secret
-_ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
+# The application's ID: GitLab, Admin area (or the group's Settings) > Applications >
+# "YMG Launcher", not confidential, scope read_api. It identifies the app; not a secret.
+GITLAB_CLIENT_ID = ""
+_TOKEN_PATH = "/oauth/token"
 _token_lock = threading.Lock()  # one refresh at a time; a refresh token works once
 
 
-def _github_post(url, **fields):
-    data = urllib.parse.urlencode({"client_id": GITHUB_CLIENT_ID, **fields}).encode()
-    with _open(url, data=data, accept="application/json") as r:
-        return json.load(r)
+def _gitlab_post(path, **fields):
+    """POST to GITLAB_URL + path; OAuth's answers, errors included, as a dict."""
+    data = urllib.parse.urlencode({"client_id": GITLAB_CLIENT_ID, **fields}).encode()
+    try:
+        with _open(GITLAB_URL + path, data=data, accept="application/json") as r:
+            return json.load(r)
+    except LauncherError as e:
+        # OAuth says "authorization_pending" and the like with an HTTP error status.
+        cause = e.__cause__
+        if isinstance(cause, urllib.error.HTTPError) and cause.code in (400, 401):
+            try:
+                reply = json.loads(cause.read() or b"{}")
+            except ValueError:
+                reply = {}
+            if isinstance(reply, dict) and reply.get("error"):
+                return reply
+        raise
 
 
 def start_sign_in():
-    """Ask GitHub for a code: {"user_code", "verification_uri", "device_code", ...}.
+    """Ask GitLab for a code: {"user_code", "verification_uri", "device_code", ...}.
 
     Show the user user_code and verification_uri, then call finish_sign_in.
     """
-    return _github_post("https://github.com/login/device/code")
+    if not GITLAB_CLIENT_ID:
+        raise LauncherError("Signing in is not set up in this build of the launcher")
+    return _gitlab_post("/oauth/authorize_device", scope="read_api")
 
 
 def finish_sign_in(device, cancelled=None):
-    """Wait for the user to enter the code on GitHub, keep the token, return their login.
+    """Wait for the user to enter the code on GitLab, keep the token, return their username.
 
     cancelled: a threading.Event; set it to stop waiting.
     """
     cancelled = cancelled or threading.Event()
     interval = device.get("interval", 5)
-    deadline = time.monotonic() + device.get("expires_in", 900)
+    deadline = time.monotonic() + device.get("expires_in", 300)
     while time.monotonic() < deadline:
         if cancelled.wait(interval):
             raise LauncherError("Sign-in cancelled")
-        reply = _github_post(_ACCESS_TOKEN_URL, device_code=device["device_code"],
+        reply = _gitlab_post(_TOKEN_PATH, device_code=device["device_code"],
                              grant_type="urn:ietf:params:oauth:grant-type:device_code")
         error = reply.get("error")
         if error == "authorization_pending":
@@ -505,13 +519,15 @@ def finish_sign_in(device, cancelled=None):
             interval = reply.get("interval", interval + 5)
             continue
         if error == "access_denied":
-            raise LauncherError("Sign-in was declined on GitHub")
+            raise LauncherError("Sign-in was declined on GitLab")
+        if error == "expired_token":
+            break
         if error:
-            raise LauncherError(f"GitHub sign-in failed: {reply.get('error_description', error)}")
+            raise LauncherError(f"GitLab sign-in failed: {reply.get('error_description', error)}")
         _write_token(_token_record(reply))
         try:
-            with _open("https://api.github.com/user") as r:
-                login = json.load(r)["login"]
+            with _open(_api() + "user") as r:
+                login = json.load(r)["username"]
         except LauncherError:
             sign_out()
             raise
@@ -522,14 +538,14 @@ def finish_sign_in(device, cancelled=None):
 
 def _token_record(reply, login=None):
     record = {"token": reply["access_token"], "login": login}
-    if reply.get("refresh_token"):  # an expiring token (GitHub's default: 8 hours)
+    if reply.get("refresh_token"):  # an expiring token (GitLab's default: 2 hours)
         record["refresh_token"] = reply["refresh_token"]
-        record["expires_at"] = time.time() + int(reply.get("expires_in", 8 * 3600))
+        record["expires_at"] = time.time() + int(reply.get("expires_in", 2 * 3600))
     return record
 
 
-def github_token():
-    """The signed-in user's GitHub token, refreshed if it has run out, or None."""
+def gitlab_token():
+    """The signed-in user's GitLab token, refreshed if it has run out, or None."""
     with _token_lock:
         record = _read_token()
         if not record:
@@ -540,7 +556,7 @@ def github_token():
             sign_out()
             return None
         try:
-            reply = _github_post(_ACCESS_TOKEN_URL, grant_type="refresh_token",
+            reply = _gitlab_post(_TOKEN_PATH, grant_type="refresh_token",
                                  refresh_token=record["refresh_token"])
         except LauncherError:
             return None  # offline: carry on signed out, try again next time
@@ -551,8 +567,8 @@ def github_token():
         return reply["access_token"]
 
 
-def github_login():
-    """The signed-in GitHub username, or None."""
+def gitlab_login():
+    """The signed-in GitLab username, or None."""
     record = _read_token()
     return record.get("login") if record else None
 
@@ -565,7 +581,7 @@ def sign_out():
 
 
 def _token_file():
-    return home() / "github-sign-in.bin"
+    return home() / "gitlab-sign-in.bin"
 
 
 def _read_token():
@@ -578,6 +594,7 @@ def _read_token():
 def _write_token(record):
     path = _token_file()
     path.parent.mkdir(parents=True, exist_ok=True)
+    (home() / "github-sign-in.bin").unlink(missing_ok=True)  # from launchers before GitLab
     path.write_bytes(_dpapi(json.dumps(record).encode(), protect=True))
 
 
@@ -592,7 +609,7 @@ def _dpapi(data, protect):
     crypt32 = ctypes.windll.crypt32
     fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
     if not fn(ctypes.byref(blob_in), None, None, None, None, 0x1, ctypes.byref(blob_out)):  # 0x1: no prompts
-        raise OSError("Windows could not " + ("encrypt" if protect else "decrypt") + " the GitHub sign-in")
+        raise OSError("Windows could not " + ("encrypt" if protect else "decrypt") + " the GitLab sign-in")
     try:
         return ctypes.string_at(blob_out.data, blob_out.size)
     finally:

@@ -187,44 +187,40 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(self.installed("Demo.exe"), b"exe 1")
         self.assertEqual([p.name for p in core.home().joinpath("demo").iterdir() if p.name.endswith(".part")], [])
 
-    def test_github_release_prefers_the_manifest(self):
-        def rel(tag, files):
-            return {"tag_name": tag, "draft": False, "prerelease": False,
-                    "assets": [{"name": f, "browser_download_url": f"https://x/{tag}/{f}"} for f in files]}
-        releases = [rel("v0.3.0", ["manifest-windows.json", "Demo-v0.3.0.zip", "ab-maps.pck"]),
-                    rel("v0.2.0", ["Demo-v0.2.0.zip"])]
-        game = {**self.game, "source": {"type": "github_release", "repo": "o/r", "asset": "Demo-{version}.zip",
+    API = "https://gitlab.yellowmakes.games/api/v4/"
+
+    @staticmethod
+    def rel(tag, files, **extra):
+        return {"tag_name": tag, "upcoming_release": False,
+                "assets": {"links": [{"name": f, "url": f"https://x/{tag}/{f}"} for f in files]}, **extra}
+
+    def test_gitlab_release_prefers_the_manifest(self):
+        releases = [self.rel("v0.3.0", ["manifest-windows.json", "Demo-v0.3.0.zip"]),
+                    self.rel("v0.2.0", ["Demo-v0.2.0.zip"])]
+        game = {**self.game, "source": {"type": "gitlab_release", "project": "g/r", "asset": "Demo-{version}.zip",
                                         "manifest": "manifest-windows.json"}}
-        with mock.patch("core._open", return_value=io.BytesIO(json.dumps(releases).encode())):
+        with mock.patch("core._open", return_value=io.BytesIO(json.dumps(releases).encode())) as opened:
             self.assertEqual(core.versions(game), [("v0.3.0", "https://x/v0.3.0/manifest-windows.json"),
                                                    ("v0.2.0", "https://x/v0.2.0/Demo-v0.2.0.zip")])
-        # A file of a release in that listing needs no more asking; one of an older release does.
+        self.assertEqual(opened.call_args[0][0], self.API + "projects/g%2Fr/releases?per_page=100")
+        # A manifest's files are in the package registry, under the release that holds them.
         with mock.patch("core._open") as opened:
-            self.assertEqual(core._manifest_file_url(game, {"path": "packs/maps.pck", "release": "v0.3.0",
-                                                            "asset": "ab-maps.pck"}), "https://x/v0.3.0/ab-maps.pck")
-            opened.assert_not_called()
-            opened.return_value = io.BytesIO(json.dumps(rel("v0.1.0", ["cd-music.pck"])).encode())
             self.assertEqual(core._manifest_file_url(game, {"path": "packs/music.pck", "release": "v0.1.0",
-                                                            "asset": "cd-music.pck"}), "https://x/v0.1.0/cd-music.pck")
-            self.assertIn("/repos/o/r/releases/tags/v0.1.0", opened.call_args[0][0])
-            opened.return_value = io.BytesIO(json.dumps(releases[0]).encode())  # (asked again: still not there)
-            with self.assertRaisesRegex(core.LauncherError, "missing"):
-                core._manifest_file_url(game, {"path": "x", "release": "v0.3.0", "asset": "missing.pck"})
+                                                            "asset": "cd-music.pck"}),
+                             self.API + "projects/g%2Fr/packages/generic/builds/v0.1.0/cd-music.pck")
+            opened.assert_not_called()
 
     def test_no_source(self):
         with self.assertRaises(core.NoSource):
             core.latest({**self.game, "source": None})
 
-    def test_github_release_picks_newest_with_the_file(self):
-        def rel(tag, files, **extra):
-            return {"tag_name": tag, "draft": False, "prerelease": False,
-                    "assets": [{"name": f, "browser_download_url": f"https://x/{tag}/{f}"} for f in files], **extra}
-        releases = [rel("v0.3.0", []), rel("v0.2.9", ["Demo.zip"], prerelease=True),
-                    rel("v0.2.0", ["other.txt", "Demo.zip"]), rel("v0.1.0", ["Demo.zip"])]
-        game = {**self.game, "source": {"type": "github_release", "repo": "o/r", "asset": "Demo.zip"}}
-        with mock.patch("core._open", return_value=io.BytesIO(json.dumps(releases).encode())) as opened:
+    def test_gitlab_release_picks_newest_with_the_file(self):
+        rel = self.rel
+        releases = [rel("v0.3.0", []), rel("v0.2.9", ["Demo.zip"], upcoming_release=True),
+                    rel("v0.1.0", ["Demo.zip"]), rel("v0.2.0", ["other.txt", "Demo.zip"]), rel("notes", ["Demo.zip"])]
+        game = {**self.game, "source": {"type": "gitlab_release", "project": "g/r", "asset": "Demo.zip"}}
+        with mock.patch("core._open", return_value=io.BytesIO(json.dumps(releases).encode())):
             self.assertEqual(core.latest(game), ("v0.2.0", "https://x/v0.2.0/Demo.zip"))
-        self.assertIn("/repos/o/r/releases", opened.call_args[0][0])
         game["source"]["asset"] = "Demo-{version}.zip"
         named = [rel("v0.5.0", ["Demo-v0.4.0.zip"]), rel("v0.4.0", ["Demo-v0.4.0.zip"])]
         with mock.patch("core._open", return_value=io.BytesIO(json.dumps(named).encode())):
@@ -233,23 +229,18 @@ class LauncherTest(unittest.TestCase):
             with self.assertRaises(core.LauncherError):
                 core.latest(game)
 
-    def test_github_release_lists_every_version_with_the_file(self):
-        def rel(tag, files):
-            return {"tag_name": tag, "draft": False, "prerelease": False,
-                    "assets": [{"name": f, "browser_download_url": f"https://x/{f}"} for f in files]}
+    def test_gitlab_release_lists_every_version_with_the_file(self):
+        rel = self.rel
         releases = [rel("v0.3.0", []), rel("v0.2.0", ["Demo-v0.2.0.zip"]), rel("v0.1.0", ["Demo-v0.1.0.zip"])]
-        game = {**self.game, "source": {"type": "github_release", "repo": "o/r", "asset": "Demo-{version}.zip"}}
+        game = {**self.game, "source": {"type": "gitlab_release", "project": "g/r", "asset": "Demo-{version}.zip"}}
         with mock.patch("core._open", return_value=io.BytesIO(json.dumps(releases).encode())):
-            self.assertEqual(core.versions(game), [("v0.2.0", "https://x/Demo-v0.2.0.zip"),
-                                                   ("v0.1.0", "https://x/Demo-v0.1.0.zip")])
+            self.assertEqual(core.versions(game), [("v0.2.0", "https://x/v0.2.0/Demo-v0.2.0.zip"),
+                                                   ("v0.1.0", "https://x/v0.1.0/Demo-v0.1.0.zip")])
 
-    def test_prerelease_source_is_a_channel_of_its_own(self):
-        def rel(tag, prerelease):
-            return {"tag_name": tag, "draft": False, "prerelease": prerelease,
-                    "assets": [{"name": f"Demo-{tag}.zip", "browser_download_url": f"https://x/{tag}.zip"}]}
-        releases = [rel("v0.2.0", False), rel("pt-v0.1.1", True), rel("v0.1.0", False), rel("pt-v0.1.0", True)]
-        public = {**self.game, "source": {"type": "github_release", "repo": "o/r", "asset": "Demo-{version}.zip"}}
-        playtest = {**self.game, "source": {**public["source"], "prerelease": True}}
+    def test_tag_prefix_is_a_channel_of_its_own(self):
+        releases = [self.rel(t, [f"Demo-{t}.zip"]) for t in ("rel-v0.1.0", "v0.2.0", "pt-v0.1.1", "v0.1.0", "pt-v0.1.0")]
+        public = {**self.game, "source": {"type": "gitlab_release", "project": "g/r", "asset": "Demo-{version}.zip"}}
+        playtest = {**self.game, "source": {**public["source"], "tag_prefix": "pt-v"}}
         with mock.patch("core._open", side_effect=lambda *a, **k: io.BytesIO(json.dumps(releases).encode())):
             self.assertEqual([v for v, _ in core.versions(public)], ["v0.2.0", "v0.1.0"])
             self.assertEqual([v for v, _ in core.versions(playtest)], ["pt-v0.1.1", "pt-v0.1.0"])
@@ -258,8 +249,10 @@ class LauncherTest(unittest.TestCase):
 
     def test_games_json_has_the_playtest_beside_the_game(self):
         games = {g["id"]: g for g in core.load_games()}
-        self.assertTrue(games["jumpy-shooty-playtest"]["source"]["prerelease"])
-        self.assertFalse(games["jumpy-shooty"]["source"].get("prerelease", False))
+        self.assertEqual(games["jumpy-shooty-playtest"]["source"]["tag_prefix"], "pt-v")
+        self.assertEqual(games["jumpy-shooty"]["source"].get("tag_prefix", "v"), "v")
+        sources = [g["source"] for g in games.values()] + [core.load_config()["launcher"]["source"]]
+        self.assertTrue(all(src["type"] == "gitlab_release" for src in sources))
         self.assertEqual(len({g["name"] for g in games.values()}), len(games))  # one tab each
 
     def wait_for(self, app, row, text):
@@ -399,91 +392,127 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(app.art_for("Demo")[0].width(), launcher.WIDTH)
 
     def test_sign_in_is_kept_encrypted_and_sign_out_forgets_it(self):
-        self.assertIsNone(core.github_token())
-        core._write_token({"token": "gh-secret", "login": "tim"})
-        self.assertNotIn(b"gh-secret", core._token_file().read_bytes())
-        self.assertEqual((core.github_token(), core.github_login()), ("gh-secret", "tim"))
+        self.assertIsNone(core.gitlab_token())
+        core._write_token({"token": "gl-secret", "login": "tim"})
+        self.assertNotIn(b"gl-secret", core._token_file().read_bytes())
+        self.assertEqual((core.gitlab_token(), core.gitlab_login()), ("gl-secret", "tim"))
         core.sign_out()
-        self.assertIsNone(core.github_token())
-        self.assertIsNone(core.github_login())
+        self.assertIsNone(core.gitlab_token())
+        self.assertIsNone(core.gitlab_login())
+
+    def test_sign_in_needs_the_application_id(self):
+        with mock.patch("core.GITLAB_CLIENT_ID", ""):
+            with self.assertRaisesRegex(core.LauncherError, "not set up"):
+                core.start_sign_in()
+        with mock.patch("core.GITLAB_CLIENT_ID", "app"), \
+                mock.patch("core._gitlab_post", return_value={"user_code": "X"}) as post:
+            core.start_sign_in()
+        self.assertEqual(post.call_args, mock.call("/oauth/authorize_device", scope="read_api"))
 
     def test_sign_in_waits_for_the_code_then_keeps_the_token(self):
         replies = iter([{"error": "authorization_pending"}, {"error": "slow_down", "interval": 0},
-                        {"access_token": "t1", "refresh_token": "r1", "expires_in": 28800}])
+                        {"access_token": "t1", "refresh_token": "r1", "expires_in": 7200}])
         posts = []
 
-        def post(url, **fields):
-            posts.append((url, fields))
+        def post(path, **fields):
+            posts.append((path, fields))
             return next(replies)
 
         cancelled = mock.Mock(wait=mock.Mock(return_value=False))
-        with mock.patch("core._github_post", post), \
-                mock.patch("core._open", return_value=io.BytesIO(b'{"login": "tim"}')) as opened:
+        with mock.patch("core._gitlab_post", post), \
+                mock.patch("core._open", return_value=io.BytesIO(b'{"username": "tim"}')) as opened:
             login = core.finish_sign_in({"device_code": "d", "interval": 0, "expires_in": 60}, cancelled)
         self.assertEqual(login, "tim")
         self.assertEqual(len(posts), 3)
-        self.assertEqual(posts[0][1]["device_code"], "d")
-        self.assertEqual(opened.call_args[0][0], "https://api.github.com/user")
-        self.assertEqual((core.github_token(), core.github_login()), ("t1", "tim"))
+        self.assertEqual(posts[0], ("/oauth/token", {"device_code": "d",
+                                                     "grant_type": "urn:ietf:params:oauth:grant-type:device_code"}))
+        self.assertEqual(opened.call_args[0][0], self.API + "user")
+        self.assertEqual((core.gitlab_token(), core.gitlab_login()), ("t1", "tim"))
 
         cancelled.wait.return_value = True
         with self.assertRaisesRegex(core.LauncherError, "cancelled"):
             core.finish_sign_in({"device_code": "d"}, cancelled)
-        with mock.patch("core._github_post", return_value={"error": "access_denied"}):
-            cancelled.wait.return_value = False
+        cancelled.wait.return_value = False
+        with mock.patch("core._gitlab_post", return_value={"error": "access_denied"}):
             with self.assertRaisesRegex(core.LauncherError, "declined"):
                 core.finish_sign_in({"device_code": "d"}, cancelled)
+        with mock.patch("core._gitlab_post", return_value={"error": "expired_token"}):
+            with self.assertRaisesRegex(core.LauncherError, "expired"):
+                core.finish_sign_in({"device_code": "d"}, cancelled)
+
+    def test_oauth_errors_come_back_as_answers(self):
+        # GitLab sends "authorization_pending" with HTTP 400, not 200.
+        import urllib.error
+        pending = urllib.error.HTTPError("u", 400, "Bad Request", {},
+                                         io.BytesIO(b'{"error": "authorization_pending"}'))
+        with mock.patch("core.urllib.request.urlopen", side_effect=pending):
+            self.assertEqual(core._gitlab_post("/oauth/token", device_code="d"), {"error": "authorization_pending"})
+        broken = urllib.error.HTTPError("u", 500, "Server Error", {}, io.BytesIO(b"oops"))
+        with mock.patch("core.urllib.request.urlopen", side_effect=broken):
+            with self.assertRaisesRegex(core.LauncherError, "error 500"):
+                core._gitlab_post("/oauth/token", device_code="d")
+
+    def test_old_github_sign_in_is_removed(self):
+        old = core.home() / "github-sign-in.bin"
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_bytes(b"x")
+        core._write_token({"token": "t", "login": "tim"})
+        self.assertFalse(old.exists())
 
     def test_expired_token_is_refreshed_or_dropped(self):
         core._write_token({"token": "old", "refresh_token": "r1", "expires_at": time.time() - 1, "login": "tim"})
-        with mock.patch("core._github_post", return_value={"access_token": "new", "refresh_token": "r2",
-                                                           "expires_in": 28800}) as post:
-            self.assertEqual(core.github_token(), "new")
+        with mock.patch("core._gitlab_post", return_value={"access_token": "new", "refresh_token": "r2",
+                                                           "expires_in": 7200}) as post:
+            self.assertEqual(core.gitlab_token(), "new")
         self.assertEqual(post.call_args.kwargs["refresh_token"], "r1")
-        self.assertEqual((core.github_token(), core.github_login()), ("new", "tim"))  # no second refresh
+        self.assertEqual((core.gitlab_token(), core.gitlab_login()), ("new", "tim"))  # no second refresh
 
         core._write_token({"token": "old", "refresh_token": "r2", "expires_at": time.time() - 1, "login": "tim"})
-        with mock.patch("core._github_post", side_effect=core.LauncherError("offline")):
-            self.assertIsNone(core.github_token())
-        self.assertEqual(core.github_login(), "tim")  # kept for when the network is back
-        with mock.patch("core._github_post", return_value={"error": "bad_refresh_token"}):
-            self.assertIsNone(core.github_token())
-        self.assertIsNone(core.github_login())
+        with mock.patch("core._gitlab_post", side_effect=core.LauncherError("offline")):
+            self.assertIsNone(core.gitlab_token())
+        self.assertEqual(core.gitlab_login(), "tim")  # kept for when the network is back
+        with mock.patch("core._gitlab_post", return_value={"error": "invalid_grant"}):
+            self.assertIsNone(core.gitlab_token())
+        self.assertIsNone(core.gitlab_login())
 
-    def test_token_goes_only_to_the_github_api_and_not_past_redirects(self):
+    def test_token_goes_only_to_the_gitlab_api_and_not_past_redirects(self):
         core._write_token({"token": "tok", "login": "tim"})
         with mock.patch("core.urllib.request.urlopen") as urlopen:
-            core._open("https://api.github.com/repos/o/r/releases/assets/7")
+            core._open(self.API + "projects/g%2Fr/packages/generic/builds/v1/Demo.zip")
             core._open(f"{self.base}/latest.json")
         api, other = (c.args[0] for c in urlopen.call_args_list)
         self.assertEqual(api.unredirected_hdrs.get("Authorization"), "Bearer tok")
         self.assertNotIn("Authorization", api.headers)
-        self.assertEqual(api.get_header("Accept"), "application/octet-stream")
         self.assertFalse(other.has_header("Authorization"))
 
-    def test_private_repo_asks_to_sign_in(self):
+    def test_private_project_asks_to_sign_in(self):
         import urllib.error
-        game = {**self.game, "source": {"type": "github_release", "repo": "o/secret", "asset": "Demo.zip"}}
-        not_found = urllib.error.HTTPError("u", 404, "Not Found", {}, None)
-        with mock.patch("core.urllib.request.urlopen", side_effect=not_found):
-            with self.assertRaises(core.NeedsSignIn):
+        game = {**self.game, "source": {"type": "gitlab_release", "project": "g/secret", "asset": "Demo.zip"}}
+        for code in (401, 404):
+            core.sign_out()
+            refused = urllib.error.HTTPError("u", code, "No", {}, None)
+            with mock.patch("core.urllib.request.urlopen", side_effect=refused):
+                with self.assertRaises(core.NeedsSignIn):
+                    core.versions(game)
+        core._write_token({"token": "tok", "login": "tim"})
+        for code in (403, 404):  # signed in, but not a member (or only a Guest)
+            refused = urllib.error.HTTPError("u", code, "No", {}, None)
+            with mock.patch("core.urllib.request.urlopen", side_effect=refused):
+                with self.assertRaisesRegex(core.LauncherError, "ask for access"):
+                    core.versions(game)
+        expired = urllib.error.HTTPError("u", 401, "No", {}, None)
+        with mock.patch("core.urllib.request.urlopen", side_effect=expired):
+            with self.assertRaisesRegex(core.NeedsSignIn, "expired"):
                 core.versions(game)
-            core._write_token({"token": "tok", "login": "tim"})
-            with self.assertRaisesRegex(core.LauncherError, "ask for access"):
-                core.versions(game)
-        # Signed in, downloads use the API link, which works for private repos.
-        releases = [{"tag_name": "v1", "draft": False, "prerelease": False,
-                     "assets": [{"name": "Demo.zip", "url": "https://api.github.com/repos/o/secret/releases/assets/1",
-                                 "browser_download_url": "https://github.com/o/secret/releases/download/v1/Demo.zip"}]}]
-        with mock.patch("core.urllib.request.urlopen", return_value=io.BytesIO(json.dumps(releases).encode())):
-            self.assertEqual(core.latest(game), ("v1", "https://api.github.com/repos/o/secret/releases/assets/1"))
+        self.assertIsNone(core.gitlab_login())
 
     def test_window_sign_in_and_out(self):
         import launcher
         app = launcher.App([{**self.game, "source": None}])
         self.addCleanup(app.destroy)
-        self.assertEqual(app.account_btn.cget("text"), "Sign in with GitHub")
-        device = {"user_code": "AB12-CD34", "verification_uri": "https://github.com/login/device", "device_code": "d"}
+        self.assertEqual(app.account_btn.cget("text"), "Sign in with GitLab")
+        device = {"user_code": "AB12CD34", "verification_uri": "https://gitlab.yellowmakes.games/oauth/device",
+                  "device_code": "d"}
 
         def finish(_device, _cancelled):
             core._write_token({"token": "tok", "login": "tim"})
@@ -497,15 +526,15 @@ class LauncherTest(unittest.TestCase):
                 self.assertLess(time.time(), deadline)
                 app.update()
                 time.sleep(0.02)
-        self.assertEqual(opened.call_args[0][0], "https://github.com/login/device")
-        self.assertEqual(app.clipboard_get(), "AB12-CD34")
+        self.assertEqual(opened.call_args[0][0], "https://gitlab.yellowmakes.games/oauth/device")
+        self.assertEqual(app.clipboard_get(), "AB12CD34")
         self.assertIsNone(app.sign_in_box)
         app.account_btn.invoke()  # signed in: a menu with Sign out
         self.assertIsNotNone(app.menu)
         app.close_menu()
         app.sign_out()
-        self.assertEqual(app.account_btn.cget("text"), "Sign in with GitHub")
-        self.assertIsNone(core.github_token())
+        self.assertEqual(app.account_btn.cget("text"), "Sign in with GitLab")
+        self.assertIsNone(core.gitlab_token())
 
     def test_network_errors_are_readable(self):
         dead = {**self.game, "source": {"type": "manifest", "url": "http://no-such-host.invalid/latest.json"}}

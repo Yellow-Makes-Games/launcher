@@ -1,0 +1,50 @@
+# On every push to main: run the tests, pick the next vMAJOR.MINOR.PATCH, build
+# YMGLauncher.exe with that version baked in, and publish it as a GitLab release
+# (ci/gitlab_release.py: the exe goes to the project's package registry and the
+# release links it). Installed launchers find that release and update themselves.
+# Bumps patch by default; a "minor" or "major" label on the merged merge request
+# bumps that part instead. The first version is v0.1.0.
+#
+# Runs on a Windows PC registered as a GitLab runner with the tag "ymg-windows"
+# (PowerShell shell, Python 3.11+ on PATH). See README.md, "Releasing".
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "web"
+  auto_cancel:
+    on_new_commit: interruptible
+
+test:
+  tags: [ymg-windows]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  interruptible: true
+  script:
+    - python --version
+    - python -m unittest -v
+
+release:
+  tags: [ymg-windows]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  # One at a time, never cancelled, so two pushes cannot take the same version.
+  resource_group: release
+  script:
+    - python --version
+    - python -m unittest -v
+    # Private games need players to sign in, which needs the GitLab application's ID.
+    - python -c "import core, sys; sys.exit(0 if core.GITLAB_CLIENT_ID else 'Set GITLAB_CLIENT_ID in core.py first (README.md, Games in private projects)')"
+    - $version = python ci/gitlab_release.py version
+    - if (-not $version) { throw "Could not pick the version" }
+    - Write-Output "Version $version"
+    - '[IO.File]::WriteAllText("$PWD\version.txt", "$version`n")'
+    - python -m venv .venv
+    - .venv\Scripts\python -m pip install --quiet pyinstaller certifi
+    - .venv\Scripts\pyinstaller --onefile --windowed --name YMGLauncher --icon icon.ico --add-data "games.json;." --add-data "background.png;." --add-data "version.txt;." --add-data "icon.ico;." launcher.py
+    - if (-not (Test-Path dist\YMGLauncher.exe) -or (Get-Item dist\YMGLauncher.exe).Length -eq 0) { throw "dist\YMGLauncher.exe was not built" }
+    # The release is created with the exe already linked, so there is never a
+    # release without a download.
+    - python ci/gitlab_release.py publish --tag $version dist\YMGLauncher.exe
+    - Write-Output "Published YMGLauncher.exe as $version"
