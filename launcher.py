@@ -205,11 +205,11 @@ class Menu(tk.Toplevel):
 
 
 class SignInBox(tk.Toplevel):
-    """Shows the code to enter on GitHub while the launcher waits for it."""
+    """Shows the code to enter on GitLab while the launcher waits for it."""
 
     def __init__(self, app, device, cancelled):
         super().__init__(app, bg=PANEL)
-        self.title("Sign in with GitHub")
+        self.title("Sign in with GitLab")
         self.resizable(False, False)
         self.transient(app)
         self.cancelled = cancelled
@@ -219,12 +219,12 @@ class SignInBox(tk.Toplevel):
         self.canvas.pack()
         self.images = app.images  # the buttons reuse the main window's pictures
         c = self.canvas
-        c.create_text(32, 30, anchor="nw", text="SIGN IN WITH GITHUB", fill=ACCENT, font=(FONT, 9, "bold"))
-        c.create_text(32, 54, anchor="nw", text="Enter this code on GitHub:", fill=TEXT, font=(FONT, 11))
+        c.create_text(32, 30, anchor="nw", text="SIGN IN WITH GITLAB", fill=ACCENT, font=(FONT, 9, "bold"))
+        c.create_text(32, 54, anchor="nw", text="Enter this code on GitLab:", fill=TEXT, font=(FONT, 11))
         c.create_text(30, 80, anchor="nw", text=code, fill=TEXT, font=(DISPLAY, 30))
         c.create_text(32, 136, anchor="nw", fill=MUTED, font=(FONT, 9),
                       text=f"It is already copied; paste it at {url.split('://', 1)[-1]}")
-        right = Button(self, "Open GitHub", lambda: webbrowser.open(url), kind="accent").place(32, 166)
+        right = Button(self, "Open GitLab", lambda: webbrowser.open(url), kind="accent").place(32, 166)
         Button(self, "Cancel", self.cancel).place(right + 10, 166)
         self.clipboard_clear()
         self.clipboard_append(code)
@@ -274,7 +274,7 @@ class GameRow:
         if isinstance(error, core.NoSource):
             note, self.badge = "no update source set", ("INSTALLED" if have else "NOT AVAILABLE", MUTED)
         elif isinstance(error, core.NeedsSignIn):
-            note, self.badge = "sign in with GitHub (top right) to get this game", ("SIGN IN NEEDED", ACCENT)
+            note, self.badge = "sign in with GitLab (top right) to get this game", ("SIGN IN NEEDED", ACCENT)
         elif error:
             note, self.badge = f"could not check for updates ({error})", ("OFFLINE", MUTED)
         elif not have:
@@ -623,7 +623,7 @@ class App(tk.Tk):
                 row.status = str(e)
                 row.changed()
 
-    # Top right: the launcher's own version and update, and the GitHub account
+    # Top right: the launcher's own version and update, and the GitLab account
 
     def version_clicked(self):
         now = time.monotonic()
@@ -644,16 +644,16 @@ class App(tk.Tk):
         self.canvas.coords(self.version_text, x, 30)
 
     def show_account(self):
-        login = core.github_login()
-        self.account_btn.config(state="normal", text=f"●  {login}" if login else "Sign in with GitHub")
+        login = core.gitlab_login()
+        self.account_btn.config(state="normal", text=f"●  {login}" if login else "Sign in with GitLab")
         self.place_top_right()
 
     def account_clicked(self):
-        login = core.github_login()
+        login = core.gitlab_login()
         if login:
-            self.open_menu(self.account_btn, [(f"Signed in to GitHub as {login}", None), ("Sign out", self.sign_out)])
+            self.open_menu(self.account_btn, [(f"Signed in to GitLab as {login}", None), ("Sign out", self.sign_out)])
             return
-        self.account_btn.config(state="disabled", text="Contacting GitHub…")
+        self.account_btn.config(state="disabled", text="Contacting GitLab…")
         self.place_top_right()
         self.background(core.start_sign_in, self.got_sign_in_code)
 
@@ -666,7 +666,7 @@ class App(tk.Tk):
     def got_sign_in_code(self, device, error):
         if error:
             self.show_account()
-            messagebox.showerror("Sign in with GitHub", str(error), parent=self)
+            messagebox.showerror("Sign in with GitLab", str(error), parent=self)
             return
         cancelled = threading.Event()
         self.sign_in_box = SignInBox(self, device, cancelled)
@@ -679,7 +679,7 @@ class App(tk.Tk):
         self.sign_in_box = None
         self.show_account()
         if error and not cancelled.is_set():
-            messagebox.showerror("Sign in with GitHub", str(error), parent=self)
+            messagebox.showerror("Sign in with GitLab", str(error), parent=self)
         elif not error:
             for row in self.rows:
                 row.check()

@@ -2,8 +2,8 @@
   "launcher": {
     "name": "Launcher",
     "source": {
-      "type": "github_release",
-      "repo": "Yellow-Makes-Games/launcher",
+      "type": "gitlab_release",
+      "project": "yellow-makes-games/launcher",
       "asset": "YMGLauncher.exe"
     }
   },
@@ -14,8 +14,8 @@
       "exe": "JumpyShooty.exe",
       "background": "background.png",
       "source": {
-        "type": "github_release",
-        "repo": "Yellow-Makes-Games/Jumpy-Shooty",
+        "type": "gitlab_release",
+        "project": "yellow-makes-games/jumpy-shooty",
         "asset": "JumpyShooty-windows-{version}.zip",
         "manifest": "manifest-windows.json"
       }
@@ -26,11 +26,11 @@
       "exe": "JumpyShooty.exe",
       "background": "background.png",
       "source": {
-        "type": "github_release",
-        "repo": "Yellow-Makes-Games/Jumpy-Shooty",
+        "type": "gitlab_release",
+        "project": "yellow-makes-games/jumpy-shooty",
         "asset": "JumpyShooty-windows-{version}.zip",
         "manifest": "manifest-windows.json",
-        "prerelease": true
+        "tag_prefix": "pt-v"
       }
     },
     {
@@ -38,8 +38,8 @@
       "name": "Bastion",
       "exe": "Bastion.exe",
       "source": {
-        "type": "github_release",
-        "repo": "Yellow-Makes-Games/bastion",
+        "type": "gitlab_release",
+        "project": "yellow-makes-games/bastion",
         "asset": "Bastion-windows-{version}.zip"
       }
     },
@@ -48,8 +48,8 @@
       "name": "ZHG",
       "exe": "ZHG.exe",
       "source": {
-        "type": "github_release",
-        "repo": "Yellow-Makes-Games/zhg",
+        "type": "gitlab_release",
+        "project": "yellow-makes-games/zhg",
         "asset": "ZHG-windows-{version}.zip"
       }
     }
