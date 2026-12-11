@@ -229,6 +229,10 @@ class LauncherTest(unittest.TestCase):
         named = [rel("v0.5.0", ["Demo-v0.4.0.zip"]), rel("v0.4.0", ["Demo-v0.4.0.zip"])]
         with mock.patch("core._open", return_value=io.BytesIO(json.dumps(named).encode())):
             self.assertEqual(core.latest(game), ("v0.4.0", "https://x/v0.4.0/Demo-v0.4.0.zip"))
+        # A file named with the tag's number alone (tag v0.6.0, Demo-0.6.0.zip) counts as well.
+        bare = [rel("v0.6.0", ["Demo-0.6.0.zip"])]
+        with mock.patch("core._open", return_value=io.BytesIO(json.dumps(bare).encode())):
+            self.assertEqual(core.latest(game), ("v0.6.0", "https://x/v0.6.0/Demo-0.6.0.zip"))
         with mock.patch("core._open", return_value=io.BytesIO(b"[]")):
             with self.assertRaises(core.LauncherError):
                 core.latest(game)
