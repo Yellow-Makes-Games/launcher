@@ -57,6 +57,7 @@
       "id": "satans-sleigh",
       "name": "Satan's Sleigh",
       "exe": "SatansSleigh.exe",
+      "background": "satans-sleigh.png",
       "source": {
         "type": "github_release",
         "repo": "Yellow-Makes-Games/SatansSleigh",
