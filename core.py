@@ -143,7 +143,9 @@ def versions(game):
       {"type": "github_release", "repo": "owner/name", "asset": "File.zip"}
           The GitHub Releases of the repo that have that file attached; the
           version is the release's tag. "{version}" in the file name stands
-          for that tag, e.g. "Game-{version}.zip". A private repo needs the
+          for that tag, e.g. "Game-{version}.zip"; a file named with the tag's
+          number alone (tag v1.2.0, file Game-1.2.0.zip) is found too. A
+          private repo needs the
           user signed in with GitHub (see start_sign_in).
           With "manifest": "manifest-windows.json" as well, a release that has
           that file is installed from it instead (see install_manifest): only
@@ -176,11 +178,13 @@ def versions(game):
                 continue
             files = {a["name"]: a[link] for a in rel["assets"]}
             _release_files[(src["repo"], rel["tag_name"])] = files
-            wanted = src["asset"].replace("{version}", rel["tag_name"])
+            tag = rel["tag_name"]
+            wanted = [src["asset"].replace("{version}", t) for t in (tag, tag.removeprefix("v"))]
+            wanted = next((w for w in wanted if w in files), None)
             if src.get("manifest") in files:
-                found.append((rel["tag_name"], files[src["manifest"]]))
-            elif wanted in files:
-                found.append((rel["tag_name"], files[wanted]))
+                found.append((tag, files[src["manifest"]]))
+            elif wanted:
+                found.append((tag, files[wanted]))
         if not found:
             raise LauncherError(f"No release of {src['repo']} has a file named {src['asset']} yet")
         return found

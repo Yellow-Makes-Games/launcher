@@ -52,6 +52,17 @@
         "repo": "Yellow-Makes-Games/zhg",
         "asset": "ZHG-windows-{version}.zip"
       }
+    },
+    {
+      "id": "satans-sleigh",
+      "name": "Satan's Sleigh",
+      "exe": "SatansSleigh.exe",
+      "background": "satans-sleigh.png",
+      "source": {
+        "type": "github_release",
+        "repo": "Yellow-Makes-Games/SatansSleigh",
+        "asset": "satans-sleigh-windows-{version}.zip"
+      }
     }
   ],
   "tabs": [
